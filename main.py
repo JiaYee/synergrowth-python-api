@@ -1,7 +1,13 @@
-from fastapi import FastAPI, UploadFile, File, Form
+import json
+import os
+
+from dotenv import load_dotenv
+from fastapi import FastAPI, HTTPException
 from fastapi.middleware.cors import CORSMiddleware
-import random
-from typing import Optional
+from openai import OpenAI
+from pydantic import BaseModel
+
+load_dotenv()
 
 app = FastAPI()
 
@@ -14,37 +20,84 @@ app.add_middleware(
     allow_headers=["*"],
 )
 
-@app.get("/")
-def read_root():
-    return {"status": "online", "message": "Synergrowth API is live!"}
+client = OpenAI(api_key=os.getenv("OPENAI_API_KEY"))
 
-@app.post("/upload")
-async def upload_image(
-    image: UploadFile = File(...),
-    product_model: str = Form(...),
-    production_line: str = Form(...),
-    station_number: str = Form(...),
-    production_shift: str = Form(...),
-    operator: str = Form(...),
-    component: str = Form(...),
-    timestamp: str = Form(...),
-    device_id: str = Form(...),
-    machine_result: Optional[str] = Form(None),
-    human_result: Optional[str] = Form(None),
-):
+
+class AnalyzeFoodRequest(BaseModel):
+    imageBase64: str
+    imagePrompt: str
+    nutritionPrompt: str
+
+
+def _ensure_image_url(image_base64: str) -> str:
+    """Ensure base64 string has data URL prefix for OpenAI vision API."""
+    if image_base64.startswith("data:"):
+        return image_base64
+    return f"data:image/jpeg;base64,{image_base64}"
+
+
+@app.get("/health")
+def healthcheck():
+    """Healthcheck endpoint for load balancers and monitoring."""
+    return {"status": "healthy"}
+
+
+@app.post("/analyze-food")
+async def analyze_food(request: AnalyzeFoodRequest):
     """
-    Mock upload endpoint for POC.
-    Receives image and metadata, returns mock pass/fail prediction.
+    Analyze a food image and extract structured nutrition data.
+    Replicates the N8N analyze-food workflow: vision analysis -> structured extraction.
     """
-    # Read image data (for POC, we don't store it, but we could)
-    image_data = await image.read()
-    
-    # For POC: Return random pass/fail result
-    # In production, this would run the actual deep learning model
-    result = random.choice(["PASS", "FAIL"])
-    confidence = round(random.uniform(0.75, 0.98), 2)
-    
-    return {
-        "machine_result": result,
-        "confidence": confidence,
-    }
+    if not client.api_key:
+        raise HTTPException(
+            status_code=500,
+            detail="OPENAI_API_KEY is not configured",
+        )
+
+    try:
+        # Step 1: Analyze image with GPT-4o-mini vision
+        image_url = _ensure_image_url(request.imageBase64)
+        vision_response = client.chat.completions.create(
+            model="gpt-4o-mini",
+            messages=[
+                {
+                    "role": "user",
+                    "content": [
+                        {"type": "text", "text": request.imagePrompt},
+                        {
+                            "type": "image_url",
+                            "image_url": {"url": image_url},
+                        },
+                    ],
+                }
+            ],
+        )
+        analysis_text = vision_response.choices[0].message.content
+
+        # Step 2: Extract structured nutrition with GPT-4.1-mini
+        extract_response = client.chat.completions.create(
+            model="gpt-4.1-mini",
+            messages=[
+                {"role": "system", "content": request.nutritionPrompt},
+                {"role": "user", "content": analysis_text},
+            ],
+            response_format={"type": "json_object"},
+        )
+        result_text = extract_response.choices[0].message.content
+
+        # Parse and return the structured JSON
+        result = json.loads(result_text)
+        return result
+
+    except json.JSONDecodeError as e:
+        return {
+            "success": False,
+            "data": None,
+            "error": f"Failed to parse model output as JSON: {str(e)}",
+        }
+    except Exception as e:
+        return {
+            "success": False,
+            "data": None,
+            "error": str(e),
+        }

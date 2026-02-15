@@ -1,7 +1,15 @@
 import json
+import logging
 import os
 
 from dotenv import load_dotenv
+
+logging.basicConfig(
+    level=logging.INFO,
+    format="%(asctime)s [%(levelname)s] %(message)s",
+    datefmt="%Y-%m-%d %H:%M:%S",
+)
+logger = logging.getLogger(__name__)
 from fastapi import FastAPI, HTTPException
 from fastapi.middleware.cors import CORSMiddleware
 from openai import OpenAI
@@ -10,6 +18,12 @@ from pydantic import BaseModel
 load_dotenv()
 
 app = FastAPI()
+
+
+@app.on_event("startup")
+def startup():
+    logger.info("Synergrowth API started")
+
 
 # Enable CORS for mobile app
 app.add_middleware(
@@ -21,12 +35,21 @@ app.add_middleware(
 )
 
 client = OpenAI(api_key=os.getenv("OPENAI_API_KEY"))
+logger.info("OpenAI client initialized (API key %s)", "configured" if client.api_key else "missing")
 
 
 class AnalyzeFoodRequest(BaseModel):
     imageBase64: str
     imagePrompt: str
     nutritionPrompt: str
+
+
+def _log_truncated(label: str, text: str, max_len: int = 500) -> None:
+    """Log text, truncating if longer than max_len."""
+    if len(text) <= max_len:
+        logger.info("%s: %s", label, text)
+    else:
+        logger.info("%s (%d chars): %s...", label, len(text), text[:max_len])
 
 
 def _ensure_image_url(image_base64: str) -> str:
@@ -39,6 +62,7 @@ def _ensure_image_url(image_base64: str) -> str:
 @app.get("/health")
 def healthcheck():
     """Healthcheck endpoint for load balancers and monitoring."""
+    logger.info("GET /health")
     return {"status": "healthy"}
 
 
@@ -48,6 +72,7 @@ async def analyze_food(request: AnalyzeFoodRequest):
     Analyze a food image and extract structured nutrition data.
     Replicates the N8N analyze-food workflow: vision analysis -> structured extraction.
     """
+    logger.info("POST /analyze-food (image %d chars base64)", len(request.imageBase64))
     if not client.api_key:
         raise HTTPException(
             status_code=500,
@@ -73,6 +98,8 @@ async def analyze_food(request: AnalyzeFoodRequest):
             ],
         )
         analysis_text = vision_response.choices[0].message.content
+        logger.info("Vision analysis complete (%d chars)", len(analysis_text or ""))
+        _log_truncated("OpenAI vision result", analysis_text or "", max_len=800)
 
         # Step 2: Extract structured nutrition with GPT-4.1-mini
         extract_response = client.chat.completions.create(
@@ -84,18 +111,31 @@ async def analyze_food(request: AnalyzeFoodRequest):
             response_format={"type": "json_object"},
         )
         result_text = extract_response.choices[0].message.content
+        logger.info("OpenAI extraction result: %s", result_text)
 
         # Parse and return the structured JSON
         result = json.loads(result_text)
+
+        # Normalize: model may return list, bare object, or full wrapper
+        if isinstance(result, list):
+            result = {"success": True, "data": {"items": result}, "error": None}
+        elif isinstance(result, dict) and "data" not in result:
+            result = {"success": True, "data": {"items": [result]}, "error": None}
+
+        items = result.get("data") or {}
+        items = items.get("items", []) if isinstance(items, dict) else []
+        logger.info("Analyze-food success: %d items", len(items))
         return result
 
     except json.JSONDecodeError as e:
+        logger.warning("JSON decode error: %s", e)
         return {
             "success": False,
             "data": None,
             "error": f"Failed to parse model output as JSON: {str(e)}",
         }
     except Exception as e:
+        logger.exception("Analyze-food failed: %s", e)
         return {
             "success": False,
             "data": None,

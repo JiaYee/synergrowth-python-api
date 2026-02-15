@@ -44,6 +44,19 @@ class AnalyzeFoodRequest(BaseModel):
     nutritionPrompt: str
 
 
+class RecipeSuggesterRequest(BaseModel):
+    ingredients: list[str]
+
+
+RECIPE_SUGGESTER_SYSTEM_PROMPT = """You are a culinary assistant. Given a comma-separated list of available ingredients, propose one practical recipe that uses as many of them as reasonable. Return strictly the JSON schema provided.
+Rules:
+- Create a short recipe title.
+- Return a short, numbered steps array (3–7 steps).
+- Estimate total calories in kcal for the whole recipe. Prefer simple estimates (e.g., eggs ~70 kcal each; tomato (100g) ~18 kcal; spinach (50g) ~12 kcal; onion (50g) ~20 kcal; chicken breast (100g) ~165 kcal; olive oil (1 tbsp) ~120 kcal; cheese (30g) ~120 kcal; rice (1 cup cooked) ~200 kcal; bread slice ~80 kcal; milk (250ml) ~150 kcal). Adjust reasonably by portion.
+- Only include ingredients that plausibly appear in the input (plus pantry basics like salt, pepper, small oil).
+- Output ONLY valid JSON with keys: recipeTitle, ingredientsUsed, steps, totalCalories { unit:"kcal", value:number }."""
+
+
 def _log_truncated(label: str, text: str, max_len: int = 500) -> None:
     """Log text, truncating if longer than max_len."""
     if len(text) <= max_len:
@@ -141,3 +154,43 @@ async def analyze_food(request: AnalyzeFoodRequest):
             "data": None,
             "error": str(e),
         }
+
+
+@app.post("/recipe-suggester")
+async def recipe_suggester(request: RecipeSuggesterRequest):
+    """
+    Suggest a recipe based on available ingredients.
+    Replicates the N8N recipe-suggester workflow.
+    """
+    logger.info("POST /recipe-suggester (%d ingredients)", len(request.ingredients))
+    if not client.api_key:
+        raise HTTPException(
+            status_code=500,
+            detail="OPENAI_API_KEY is not configured",
+        )
+
+    try:
+        user_message = json.dumps(request.ingredients)
+        response = client.chat.completions.create(
+            model="gpt-4o-mini",
+            messages=[
+                {"role": "system", "content": RECIPE_SUGGESTER_SYSTEM_PROMPT},
+                {"role": "user", "content": user_message},
+            ],
+            response_format={"type": "json_object"},
+        )
+        result_text = response.choices[0].message.content
+        logger.info("Recipe-suggester result: %s", result_text[:200] + "..." if len(result_text or "") > 200 else result_text)
+
+        result = json.loads(result_text)
+        return result
+
+    except json.JSONDecodeError as e:
+        logger.warning("Recipe-suggester JSON decode error: %s", e)
+        raise HTTPException(
+            status_code=500,
+            detail=f"Failed to parse model output as JSON: {str(e)}",
+        )
+    except Exception as e:
+        logger.exception("Recipe-suggester failed: %s", e)
+        raise HTTPException(status_code=500, detail=str(e))

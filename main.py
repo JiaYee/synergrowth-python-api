@@ -83,7 +83,7 @@ def healthcheck():
 async def analyze_food(request: AnalyzeFoodRequest):
     """
     Analyze a food image and extract structured nutrition data.
-    Replicates the N8N analyze-food workflow: vision analysis -> structured extraction.
+    Vision analysis followed by structured nutrition extraction.
     """
     logger.info("POST /analyze-food (image %d chars base64)", len(request.imageBase64))
     if not client.api_key:
@@ -160,7 +160,6 @@ async def analyze_food(request: AnalyzeFoodRequest):
 async def recipe_suggester(request: RecipeSuggesterRequest):
     """
     Suggest a recipe based on available ingredients.
-    Replicates the N8N recipe-suggester workflow.
     """
     logger.info("POST /recipe-suggester (%d ingredients)", len(request.ingredients))
     if not client.api_key:

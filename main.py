@@ -1,6 +1,10 @@
 import json
 import logging
 import os
+import re
+import shutil
+import tempfile
+from pathlib import Path
 
 from dotenv import load_dotenv
 
@@ -10,8 +14,12 @@ logging.basicConfig(
     datefmt="%Y-%m-%d %H:%M:%S",
 )
 logger = logging.getLogger(__name__)
-from fastapi import FastAPI, HTTPException
+from fastapi import FastAPI, HTTPException, Query
 from fastapi.middleware.cors import CORSMiddleware
+from fastapi.responses import FileResponse
+from starlette.background import BackgroundTask
+
+import yt_dlp
 from openai import OpenAI
 from pydantic import BaseModel
 
@@ -23,6 +31,11 @@ app = FastAPI()
 @app.on_event("startup")
 def startup():
     logger.info("Synergrowth API started")
+    if not shutil.which("ffmpeg"):
+        logger.warning(
+            "ffmpeg not found in PATH; mp3 extraction via /download will fail. "
+            "Install ffmpeg for audio conversion."
+        )
 
 
 # Enable CORS for mobile app
@@ -77,6 +90,92 @@ def healthcheck():
     """Healthcheck endpoint for load balancers and monitoring."""
     logger.info("GET /health")
     return {"status": "healthy"}
+
+
+# YouTube URL pattern (youtube.com, music.youtube.com, youtu.be)
+YT_URL_PATTERN = re.compile(
+    r"^(https?://)?(www\.)?(youtube\.com/watch\?v=|music\.youtube\.com/watch\?v=|youtu\.be/)[\w-]+"
+)
+
+
+@app.get("/download")
+async def download(
+    url: str = Query(..., description="YouTube video URL"),
+    format: str = Query(..., description="Output format: mp4 or mp3"),
+):
+    """
+    Download a YouTube video as mp4 or extract audio as mp3.
+    Returns the file directly for download.
+    """
+    logger.info("GET /download url=%s format=%s", url[:80], format)
+    format_lower = format.strip().lower()
+    if format_lower not in ("mp4", "mp3"):
+        raise HTTPException(
+            status_code=400,
+            detail="format must be 'mp4' or 'mp3'",
+        )
+    if not url or not YT_URL_PATTERN.search(url.strip()):
+        raise HTTPException(
+            status_code=400,
+            detail="url must be a valid YouTube URL (youtube.com, music.youtube.com, or youtu.be)",
+        )
+
+    tmp_dir = tempfile.mkdtemp()
+    try:
+        outtmpl = str(Path(tmp_dir) / "download.%(ext)s")
+        if format_lower == "mp4":
+            ydl_opts = {
+                "format": "bestvideo[ext=mp4]+bestaudio[ext=m4a]/best[ext=mp4]/best",
+                "outtmpl": outtmpl,
+                "merge_output_format": "mp4",
+                "quiet": True,
+            }
+            media_type = "video/mp4"
+            expected_ext = "mp4"
+        else:
+            ydl_opts = {
+                "format": "bestaudio/best",
+                "outtmpl": outtmpl,
+                "postprocessors": [
+                    {
+                        "key": "FFmpegExtractAudio",
+                        "preferredcodec": "mp3",
+                    }
+                ],
+                "quiet": True,
+            }
+            media_type = "audio/mpeg"
+            expected_ext = "mp3"
+
+        with yt_dlp.YoutubeDL(ydl_opts) as ydl:
+            info = ydl.extract_info(url, download=True)
+            if not info:
+                raise HTTPException(status_code=500, detail="Failed to extract video info")
+
+        # Find the downloaded file (postprocessor may change extension)
+        files = list(Path(tmp_dir).glob("*.*"))
+        if not files:
+            raise HTTPException(status_code=500, detail="Download produced no output file")
+        file_path = files[0]
+
+        # Sanitize filename for Content-Disposition
+        title = info.get("title", "download")[:80]
+        safe_title = re.sub(r'[^\w\s\-.]', '', title).strip() or "download"
+        filename = f"{safe_title}.{expected_ext}"
+
+        return FileResponse(
+            path=str(file_path),
+            media_type=media_type,
+            filename=filename,
+            background=BackgroundTask(shutil.rmtree, tmp_dir, ignore_errors=True),
+        )
+    except HTTPException:
+        shutil.rmtree(tmp_dir, ignore_errors=True)
+        raise
+    except Exception as e:
+        shutil.rmtree(tmp_dir, ignore_errors=True)
+        logger.exception("Download failed: %s", e)
+        raise HTTPException(status_code=500, detail=str(e))
 
 
 @app.post("/analyze-food")

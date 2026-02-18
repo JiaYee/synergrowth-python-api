@@ -38,10 +38,15 @@ client = OpenAI(api_key=os.getenv("OPENAI_API_KEY"))
 logger.info("OpenAI client initialized (API key %s)", "configured" if client.api_key else "missing")
 
 
+DEFAULT_ANALYZE_FOOD_PROMPT = """Estimate total nutrition for all food in this image as one combined meal.
+Assume Malaysian/SEA portions and preparation. Fall back to global averages if not regional.
+Return only JSON: {"success":true,"data":{"items":[{"nutrition":{"calories":<int>,"protein":<number>,"carbs":<number>,"fat":<number>}}]},"error":null}
+If no food: {"success":true,"data":{"items":[]},"error":null}"""
+
+
 class AnalyzeFoodRequest(BaseModel):
     imageBase64: str
-    imagePrompt: str
-    nutritionPrompt: str
+    prompt: str | None = None
 
 
 def _log_truncated(label: str, text: str, max_len: int = 500) -> None:
@@ -70,7 +75,7 @@ def healthcheck():
 async def analyze_food(request: AnalyzeFoodRequest):
     """
     Analyze a food image and extract structured nutrition data.
-    Replicates the N8N analyze-food workflow: vision analysis -> structured extraction.
+    Single vision+JSON call for speed and token efficiency.
     """
     logger.info("POST /analyze-food (image %d chars base64)", len(request.imageBase64))
     if not client.api_key:
@@ -80,38 +85,24 @@ async def analyze_food(request: AnalyzeFoodRequest):
         )
 
     try:
-        # Step 1: Analyze image with GPT-4o-mini vision
         image_url = _ensure_image_url(request.imageBase64)
-        vision_response = client.chat.completions.create(
-            model="gpt-4o-mini",
+        prompt_text = request.prompt or DEFAULT_ANALYZE_FOOD_PROMPT
+        response = client.chat.completions.create(
+            model="gpt-4.1-mini",
             messages=[
                 {
                     "role": "user",
                     "content": [
-                        {"type": "text", "text": request.imagePrompt},
-                        {
-                            "type": "image_url",
-                            "image_url": {"url": image_url},
-                        },
+                        {"type": "text", "text": prompt_text},
+                        {"type": "image_url", "image_url": {"url": image_url}},
                     ],
                 }
             ],
-        )
-        analysis_text = vision_response.choices[0].message.content
-        logger.info("Vision analysis complete (%d chars)", len(analysis_text or ""))
-        _log_truncated("OpenAI vision result", analysis_text or "", max_len=800)
-
-        # Step 2: Extract structured nutrition with GPT-4.1-mini
-        extract_response = client.chat.completions.create(
-            model="gpt-4.1-mini",
-            messages=[
-                {"role": "system", "content": request.nutritionPrompt},
-                {"role": "user", "content": analysis_text},
-            ],
             response_format={"type": "json_object"},
+            max_tokens=200,
         )
-        result_text = extract_response.choices[0].message.content
-        logger.info("OpenAI extraction result: %s", result_text)
+        result_text = response.choices[0].message.content
+        logger.info("OpenAI analyze-food result: %s", result_text)
 
         # Parse and return the structured JSON
         result = json.loads(result_text)

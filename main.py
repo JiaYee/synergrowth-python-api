@@ -121,6 +121,9 @@ async def analyze_food(request: AnalyzeFoodRequest):
             result = {"success": True, "data": {"items": result}, "error": None}
         elif isinstance(result, dict) and "data" not in result:
             result = {"success": True, "data": {"items": [result]}, "error": None}
+        elif isinstance(result, dict) and isinstance(result.get("data"), list):
+            result.setdefault("success", True)
+            result["data"] = {"items": result["data"]}
 
         items = result.get("data") or {}
         items = items.get("items", []) if isinstance(items, dict) else []

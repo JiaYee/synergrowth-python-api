@@ -69,14 +69,22 @@ async def analyze(
 
     client = OpenAI()
     system_prompt = (
-        "You are a quality inspection system. Compare the reference product image "
-        "(first image) with the captured photo (second image). Determine how closely "
-        "the captured photo matches the reference specifications."
+        "You are a quality inspection system that compares a reference product image "
+        "against a captured photo. Your PRIMARY task is to read and compare ALL visible "
+        "text, labels, numbers, ratings, model numbers, and specifications on both images. "
+        "Any difference in text content (e.g. different current rating, voltage, model number) "
+        "is a critical mismatch and must drastically reduce the matching rate. "
+        "Visual appearance similarity alone is NOT sufficient for a high matching rate."
     )
     user_prompt = (
-        "Return a JSON object with exactly these fields: "
-        '"matching_rate" (number 0-100, how closely the captured photo matches the reference), '
-        '"justification" (one short sentence explaining why it passes or fails). '
+        "Step 1: Read and list ALL visible text from the reference image (first image). "
+        "Step 2: Read and list ALL visible text from the captured photo (second image). "
+        "Step 3: Compare every text field. Any mismatch in ratings, numbers, or specifications "
+        "should reduce the matching_rate by at least 30 points per mismatch. "
+        "Step 4: Also compare overall visual layout and physical condition. "
+        "Return ONLY a JSON object with exactly these fields: "
+        '"matching_rate" (number 0-100), '
+        '"justification" (one sentence citing specific text differences or confirming all text matches). '
         "No other text, only valid JSON."
     )
 

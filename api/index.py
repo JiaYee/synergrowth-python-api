@@ -12,7 +12,7 @@ from openai import OpenAI
 load_dotenv()
 
 # Matching threshold (0-100): PASS if matching_rate >= threshold
-MATCHING_THRESHOLD = int(os.getenv("MATCHING_THRESHOLD", "50"))
+MATCHING_THRESHOLD = int(os.getenv("MATCHING_THRESHOLD", "90"))
 
 logging.basicConfig(
     level=logging.INFO,

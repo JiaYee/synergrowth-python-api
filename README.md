@@ -35,8 +35,11 @@ API runs at `http://localhost:8000`.
 ## Deployment (Vercel)
 
 1. Connect the repo to Vercel.
-2. Set environment variables in the Vercel dashboard (see `.env.example`).
-3. Deploy. Vercel will build the Python runtime and use `api/index.py` as the handler.
+2. Set environment variables for **Production** in the Vercel dashboard (**Settings → Environment Variables**) or with `npx vercel env add <NAME> production` (see `.env.example`).
+3. Deploy: `npx vercel deploy --prod`.
+
+**Production base URL:** `https://synergrowth-python-api.vercel.app`  
+Health check: `GET https://synergrowth-python-api.vercel.app/health`
 
 ## Environment variables
 

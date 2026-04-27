@@ -25,7 +25,7 @@ synergrowth-python-api/
 ```bash
 pip install -r requirements.txt
 cp .env.example .env
-# Edit .env with your values
+# Edit .env with your OpenRouter key and model
 
 uvicorn main:app --reload
 ```
@@ -44,10 +44,26 @@ Copy `.env.example` to `.env` and fill in:
 
 | Variable | Description |
 |----------|-------------|
-| `OPENAI_API_KEY` | OpenAI API key (when adding AI endpoints) |
+| `OPENROUTER_API_KEY` | API key from [OpenRouter](https://openrouter.ai/) |
+| `OPENROUTER_MODEL` | Vision-capable model id (e.g. `openai/gpt-4o-mini`) |
+| `MATCHING_THRESHOLD` | PASS if `matching_rate` ≥ this value (0–100) |
+| `OPENROUTER_BASE_URL` | Optional; default `https://openrouter.ai/api/v1` |
+| `OPENROUTER_HTTP_REFERER` | Optional site URL for OpenRouter rankings |
+| `OPENROUTER_APP_TITLE` | Optional app title header for OpenRouter |
 
 ## API endpoints
 
 | Method | Path | Description |
 |--------|------|-------------|
 | GET | `/health` | Health check for load balancers and monitoring |
+| POST | `/analyze` | Multipart: `product_image` (reference), `captured_photo` (live). Optional form fields: `product_model`, `inspection_point`, `expected_specs`, `production_line`, `station_number`, `production_shift`, `operator`, `device_id`. Returns JSON: `prediction` (`pass`/`fail`), `confidence` (0–100), `matching_rate` (0–100), `explanation`, `justification` (same as explanation), `score` (`matching_rate`/100). |
+
+### Example: `curl` (two images)
+
+```bash
+curl -s -X POST "http://127.0.0.1:8000/analyze" \
+  -F "product_image=@/path/to/reference.jpg" \
+  -F "captured_photo=@/path/to/captured.jpg" \
+  -F "product_model=TEST" \
+  -F "inspection_point=Rating label"
+```
